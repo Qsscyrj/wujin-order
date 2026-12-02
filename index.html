@@ -43,6 +43,14 @@
     border:1px solid var(--blue); background:#fff; color:var(--blue); font-size:15px; font-weight:700;
     text-decoration:none; line-height:1.2; }
   .payQrBox .pay-link:active { background:#eaf4fd; }
+  /* V4.63.0：一键打开微信 / 支付宝 */
+  .pay-app-row { display:flex; gap:10px; margin:2px 0 8px; }
+  .pay-app { flex:1 1 0; display:flex; align-items:center; justify-content:center; gap:6px;
+    padding:13px 8px; border-radius:10px; border:1px solid var(--blue); background:#fff;
+    color:var(--blue); font-size:15px; font-weight:700; line-height:1.2; }
+  .pay-app:active { background:#eaf4fd; }
+  .pay-app.off { border-color:var(--line); color:var(--sub); background:#f7f8fa; font-weight:600; }
+  .pay-app-ico { font-size:16px; }
   .goods { display:flex; align-items:center; gap:10px; padding:11px 0; border-bottom:1px solid var(--line); }
   .goods:last-child { border-bottom:0; }
   .g-info { flex:1; min-width:0; }
@@ -237,11 +245,11 @@
     </div>
     <div id="payQrBox" class="payQrBox"><div class="payHint">请打开微信/支付宝付款</div></div>
     <div style="display:flex;gap:8px;margin-top:8px;">
-      <button class="btn btn-light" style="flex:1;" type="button" onclick="confirmPaid()">我已完成支付</button>
-      <button class="btn btn-light" style="flex:1;" type="button" onclick="failPay()">支付失败</button>
+      <button class="btn btn-light" id="btnPaid" style="flex:1;" type="button" onclick="confirmPaid()">我已完成支付</button>
+      <button class="btn btn-light" id="btnUnpaid" style="flex:1;" type="button" onclick="failPay()">未完成支付</button>
     </div>
-    <button class="btn btn-light" style="width:100%;margin-top:8px;" type="button" onclick="closeMask('successMask')">继续选购</button>
-    <button class="btn btn-light" style="width:100%;margin-top:8px;" type="button" onclick="openMyOrders('successMask')">查看我的订单</button>
+    <button class="btn btn-light" id="btnContinue" style="width:100%;margin-top:8px;opacity:.6;" type="button" onclick="continueAfterPay('cart')">继续选购</button>
+    <button class="btn btn-light" id="btnMyOrders" style="width:100%;margin-top:8px;opacity:.6;" type="button" onclick="continueAfterPay('orders')">查看我的订单</button>
   </div>
 </div>
 
@@ -975,17 +983,26 @@
     if (!/^https?:\/\//i.test(url)) return '';
     return '<a class="pay-link" target="_blank" rel="noopener" href="' + esc(url) + '">' + esc(label) + '</a>';
   }
+  /* V4.63.0：付款按钮 —— 直接唤起 App（微信 / 支付宝），不再只是打开链接 */
+  function payAppBtn(kind, url) {
+    var u = String(url || '').trim();
+    var ok = /^https?:\/\//i.test(u);
+    var label = kind === 'wechat' ? '打开微信' : '打开支付宝';
+    var ico = kind === 'wechat' ? '💬' : '💳';
+    return '<button class="pay-app' + (ok ? '' : ' off') + '" type="button"' + (ok ? '' : ' disabled') +
+      ' onclick="openPayApp(\'' + kind + '\')"><span class="pay-app-ico">' + ico + '</span>' + label + '</button>';
+  }
   window.renderPayQr = function () {
     var box = $('payQrBox');
     if (!box) return;
     var wx = merchantPayQr, ali = merchantAliPayQr;
     if (!wx && !ali) {
-      var links = payLinkBtn('💳 打开微信收款链接', merchantPayUrl) + payLinkBtn('💳 打开支付宝收款链接', merchantAliPayUrl);
-      if (links) {
+      var links = payAppBtn('wechat', merchantPayUrl) + payAppBtn('alipay', merchantAliPayUrl);
+      if (merchantPayUrl || merchantAliPayUrl) {
         box.innerHTML = '<div class="qr-hd">💰 请完成付款</div>' +
-          '<div class="qr-guide">店家已配置收款链接，点下面的按钮即可付款；付完点「我已完成支付」通知店家。</div>' +
-          '<div class="qr-row" style="flex-direction:column;align-items:stretch;gap:8px;">' + links + '</div>' +
-          '<div class="qr-tip" style="text-align:left;">微信内打开可能被拦截，长按链接复制到浏览器；店家上传收款码截图后这里会直接显示二维码。</div>';
+          '<div class="qr-guide">点下面按钮打开对应 App 付款；付完回到本页点「我已完成支付」。</div>' +
+          '<div class="pay-app-row">' + links + '</div>' +
+          '<div class="qr-tip" id="payAppTip" style="text-align:left;">微信里打不开支付宝：点右上角「…」→ 在浏览器打开。</div>';
         return;
       }
       box.innerHTML = '<div class="payHint">请打开微信/支付宝付款</div>';
@@ -1024,6 +1041,7 @@
       (d.status ? '<div style="margin-top:5px;">订单状态：<span class="pill orange">' + esc(d.status) + '</span></div>' : '') +
       (d.payStatus ? '<div style="margin-top:5px;">付款状态：<span class="pill ' + (d.payStatus === '已付款' ? 'green' : 'orange') + '">' + esc(d.payStatus) + '</span></div>' : '');
     renderPayQr();
+    setPayDeclared(false);
     closeMask('checkoutMask'); openMask('successMask');
   }
 
@@ -1175,8 +1193,67 @@
        · 结算页与下单成功页只保留一句文字提示「请打开微信/支付宝付款」；
        · 客户付款后仍用「我已完成支付 / 支付失败」把结果回传给店家。
      ===================================================== */
-  window.confirmPaid = function () { sendPayResult('success', '✅ 支付成功', true); };
-  window.failPay = function () { sendPayResult('failed', '支付失败，请重试'); };
+  /* =====================================================
+     V4.63.0：付款结果必须「先表态再继续」
+     ------------------------------------------------------------
+     · 「我已完成支付」→ 回传店家后直接回首页（原有行为）；
+     · 「未完成支付」  → 回传店家，订单保留，允许继续选购 / 看订单；
+     · 没点这两个按钮之前，点「继续选购 / 查看我的订单」会被拦下，
+       避免客户没付款就一走了之、店家也不知道钱到没到。
+     ===================================================== */
+  var payDeclared = false;
+  function setPayDeclared(on) {
+    payDeclared = !!on;
+    var a = $('btnContinue'), b = $('btnMyOrders');
+    if (a) a.style.opacity = on ? '1' : '.6';
+    if (b) b.style.opacity = on ? '1' : '.6';
+  }
+  window.continueAfterPay = function (to) {
+    if (!payDeclared) {
+      showError('请先确认付款结果：付清了点「我已完成支付」，没付成点「未完成支付」。');
+      ['btnPaid', 'btnUnpaid'].forEach(function (id) {
+        var el = $(id); if (!el) return;
+        el.style.boxShadow = '0 0 0 2px #e74c3c';
+        setTimeout(function () { el.style.boxShadow = ''; }, 1800);
+      });
+      return;
+    }
+    if (to === 'orders') { window.openMyOrders('successMask'); return; }
+    window.closeMask('successMask');
+  };
+  /* 一键唤起支付 App：微信只能打开微信（无公开付款协议），支付宝可直达扫一扫并带入收款码 */
+  window.openPayApp = function (kind) {
+    var url = String((kind === 'wechat' ? merchantPayUrl : merchantAliPayUrl) || '').trim();
+    var tip = $('payAppTip');
+    function say(m) { if (tip) tip.innerHTML = m; else showError(m); }
+    if (!/^https?:\/\//i.test(url)) {
+      say('店家还没配置' + (kind === 'wechat' ? '微信' : '支付宝') + '收款方式，请让店家在电脑上补填。');
+      return;
+    }
+    var src = paySource();
+    if (kind === 'wechat') {
+      if (src === 'wechat') { say('现在就在微信里：请用微信「扫一扫」扫店里的收款码，或让店家上传收款码截图后长按识别。'); return; }
+      if (src === 'alipay') { say('支付宝里打不开微信：请点右上角「…」→ 在浏览器打开，或保存收款码后用微信扫。'); return; }
+      var w0 = Date.now();
+      try { location.href = 'weixin://'; } catch (e) {}
+      setTimeout(function () {
+        if (document.hidden || Date.now() - w0 > 2600) return;
+        say('没跳转？<a href="' + esc(url) + '">点这里打开微信收款页</a>，或复制链接到微信打开。');
+      }, 1400);
+      return;
+    }
+    if (src === 'alipay') { location.href = url; return; }
+    if (src === 'wechat') { say('微信里不能直接打开支付宝：请点右上角「…」→ 在浏览器打开，再点「打开支付宝」。'); return; }
+    var a0 = Date.now();
+    try { location.href = 'alipays://platformapi/startapp?saId=10000007&qrcode=' + encodeURIComponent(url); } catch (e) {}
+    setTimeout(function () {
+      if (document.hidden || Date.now() - a0 > 2600) return;
+      try { location.href = url; } catch (e) {}
+      say('没跳转？<a href="' + esc(url) + '">点这里打开支付宝收款页</a>。');
+    }, 1200);
+  };
+  window.confirmPaid = function () { setPayDeclared(true); sendPayResult('success', '✅ 支付成功', true); };
+  window.failPay = function () { setPayDeclared(true); sendPayResult('failed', '未完成支付，请稍后重试'); };
   window.cancelPay = function () { sendPayResult('cancel', '已取消支付，订单保留为待付款'); };
 
   window.goCheckout = function () {
