@@ -689,6 +689,7 @@
     for (i = 0; i < list.length; i++) list[i].className = 'mask hidden';
     maskParent = {};
     payReturnOff = true;
+    clearUrlState();
     try { window.scrollTo(0, 0); } catch (e) {}
     if (typeof window.renderPayBar === 'function') window.renderPayBar();
   };
@@ -1220,6 +1221,106 @@
     box.innerHTML = '<div class="qr-hd">💰 请扫码付款</div>' +
       '<div class="qr-guide">' + esc(guide) + '</div><div class="qr-row">' + cards + '</div>' + wxQuick + more + foldUp;
   };
+  /* =====================================================
+     V4.68.2：把「这一笔订单」写进网址 —— 微信换到浏览器也不丢
+     ------------------------------------------------------------
+     场景：客户在微信里点「支付宝付款」，微信拦截外部 App，只能
+     右上角「…」→「在浏览器打开」。以前换到浏览器后 localStorage
+     是空的，订单页、待付款状态全没了，客户得重新扫码下单。
+     现在提交订单后把订单精简快照（订单号 / 商品 / 状态）压进 URL
+     的 o 参数，浏览器打开同一个网址就能原样恢复付款页。
+     ===================================================== */
+  function b64u(s) {
+    try { return btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+    catch (e) { return ''; }
+  }
+  function unb64u(s) {
+    try {
+      var t = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+      while (t.length % 4) t += '=';
+      return decodeURIComponent(escape(atob(t)));
+    } catch (e) { return ''; }
+  }
+  function buildUrlWith(o) {
+    var q = parseQuery();
+    if (o) q.o = o; else delete q.o;
+    var parts = [];
+    for (var k in q) {
+      if (!Object.prototype.hasOwnProperty.call(q, k)) continue;
+      if (q[k] === '' || q[k] == null) continue;
+      parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(q[k]));
+    }
+    return location.pathname + (parts.length ? '?' + parts.join('&') : '');
+  }
+  var urlStateOn = false;
+  /* 把当前订单压进地址栏（不刷新页面） */
+  function syncUrlState() {
+    try {
+      if (!token || !lastOrder) return location.href;
+      function slimOf(maxRows) {
+        var rows = (lastOrder.rows || []).slice(0, maxRows).map(function (r) {
+          return { n: String(r.name || '').slice(0, 24), q: Number(r.qty || 0), u: String(r.unit || ''), s: String(r.spec || '').slice(0, 14) };
+        });
+        return { id: lastOrder.id || '', no: lastOrder.no || '', c: lastOrder.customer || '', p: lastOrder.phone || '',
+          st: lastOrder.status || '', ps: lastOrder.payStatus || '', pl: lastOrder.payLabel || '', t: lastOrder.createdAt || '', rows: rows };
+      }
+      var enc = b64u(JSON.stringify(slimOf(30)));
+      /* 微信对超长网址会截断；太长就只带前 8 个商品，订单号与状态一定保住 */
+      if (enc.length > 1800) enc = b64u(JSON.stringify(slimOf(8)));
+      if (!enc) return location.href;
+      history.replaceState(null, '', buildUrlWith(enc));
+      urlStateOn = true;
+    } catch (e) {}
+    return location.href;
+  }
+  /* 离开付款页时把 o 去掉，免得下次打开又弹回付款页 */
+  function clearUrlState() {
+    if (!urlStateOn) {
+      if (!params.o) return;
+    }
+    try { history.replaceState(null, '', buildUrlWith('')); } catch (e) {}
+    urlStateOn = false;
+  }
+  window.copyOrderLink = function () {
+    var u = syncUrlState() || location.href;
+    function done() { paySay('✅ 已复制。<b>粘贴到手机浏览器</b>打开，订单和刚才一模一样，再点「支付宝付款」就能直接跳支付宝。'); }
+    function fb() {
+      var ta = document.createElement('textarea');
+      ta.value = u; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); done(); } catch (e) { paySay('复制失败，请手动复制：<br>' + esc(u)); }
+      document.body.removeChild(ta);
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(u).then(done, fb); return; }
+    } catch (e) {}
+    fb();
+  };
+  /* 从网址里的 o 恢复订单（浏览器首次打开时 localStorage 是空的） */
+  function restoreFromUrl() {
+    var raw = params.o || '';
+    if (!raw || !token) return false;
+    var json = unb64u(raw);
+    if (!json) return false;
+    var o = null;
+    try { o = JSON.parse(json); } catch (e) { return false; }
+    if (!o || (!o.id && !o.no)) return false;
+    lastOrder = {
+      id: o.id || o.no, no: o.no || '', customer: o.c || '', phone: o.p || '',
+      status: o.st || '待付款', payStatus: o.ps || '待付款', payLabel: o.pl || '',
+      createdAt: o.t || '',
+      rows: (o.rows || []).map(function (r) { return { name: r.n, qty: r.q, unit: r.u, spec: r.s }; })
+    };
+    try { lsSet('wx_pay_pending_' + token, { order: lastOrder, cart: cart, at: new Date().getTime() }); } catch (e) {}
+    showSuccess(lastOrder, false);
+    $('successTitle').innerHTML = '💰 待付款订单 · ' + esc(String(lastOrder.no || lastOrder.id || ''));
+    $('successTip').innerHTML = '订单已从微信带到浏览器，内容和刚才<b>完全一样</b>；点「支付宝付款」可直接跳转支付宝，付完回来点「我已完成支付」。';
+    /* 服务端成功页只显示订单号/状态，这里把商品明细补上，客户一眼确认是同一笔 */
+    var sum = (lastOrder.rows || []).map(function (r) { return String(r.name || '') + '×' + (Number(r.qty) || 0); }).join('、');
+    if (sum) $('successInfo').innerHTML += '<div style="margin-top:6px;color:#5d6d7e;line-height:1.7;">本单商品：' + esc(sum) + '</div>';
+    try { window.renderPayBar(); } catch (e) {}
+    return true;
+  }
   function showSuccess(d, queued) {
     lastOrder = d || null;
     /* MQTT 回包不含商品明细，用本机缓存补齐，便于后续修改 / 恢复 */
@@ -1242,6 +1343,8 @@
     renderPayQr();
     setPayDeclared(false);
     closeMask('checkoutMask'); openMask('successMask');
+    /* V4.68.2：订单信息同步进地址栏 —— 微信换浏览器 / 复制链接都还在 */
+    syncUrlState();
   }
 
   /* 从微信/支付宝返回后恢复原订单页，不自动关闭，必须用户手动退出 */
@@ -1423,7 +1526,8 @@
       });
       return;
     }
-    if (to === 'orders') { window.openMyOrders('successMask'); return; }
+    if (to === 'orders') { clearUrlState(); window.openMyOrders('successMask'); return; }
+    clearUrlState();
     window.closeMask('successMask');
   };
   /* V4.68.0：微信 / 支付宝两条独立付款线
@@ -1465,13 +1569,22 @@
     var inWx = src === 'wechat', inAli = src === 'alipay';
     var aliUrl = String(merchantAliPayUrl || '').trim();
     var wxUrl = String(merchantPayUrl || '').trim();
-    /* 先展开收款码：跳走再回来时码已经在屏幕上，直接扫就行 */
-    if (!payQrOpen) window.togglePayQr(true);
+    /* 先展开收款码：跳走再回来时码已经在屏幕上，直接扫就行。
+       ⚠️ 微信内点支付宝例外 —— 展开后页面会滚到收款码，「换浏览器」的说明被推到屏幕外；
+          保持收起态，客户第一时间就能看到「在浏览器打开 / 复制链接」。 */
+    var keepFold = (kind === 'alipay' && src === 'wechat');
+    if (!payQrOpen && !keepFold) window.togglePayQr(true);
     /* ⚠️ 展开会重建 #payAppTip，提示节点必须在这之后再取 */
     if (kind === 'alipay') {
       if (inWx) {
-        paySay('微信里打不开支付宝（微信会拦截）。点右上角「…」→「在浏览器打开」，再点「支付宝付款」就能直接跳到支付宝。' +
-          (aliUrl ? '<br><a href="javascript:;" onclick="copyPayLink(\'alipay\')" style="color:#1566b3;font-weight:700;">复制支付宝收款链接</a>' : ''));
+        /* V4.68.2：先把订单压进网址 —— 客户「在浏览器打开」时订单原样带过去，
+           浏览器里点「支付宝付款」就能直接跳支付宝，不用重新下单。 */
+        syncUrlState();
+        paySay('微信里点不动支付宝，要<b>换到手机浏览器</b>：<br>' +
+          '① 点右上角「…」→「<b>在浏览器打开</b>」；<br>' +
+          '② 浏览器里会看到<b>同一笔订单</b>，再点「支付宝付款」就直接跳支付宝。' +
+          '<a href="javascript:;" onclick="copyOrderLink()" class="pay-link" style="margin-top:8px;">📋 复制订单链接，到浏览器打开</a>' +
+          (aliUrl ? '<div style="margin-top:4px;"><a href="javascript:;" onclick="copyPayLink(\'alipay\')" style="color:#1566b3;font-weight:700;">只复制支付宝收款链接</a></div>' : ''));
         return;
       }
       if (inAli) {
@@ -1589,6 +1702,12 @@
         status: (d && d.status) || '待确认', payStatus: (d && d.payStatus) || '待付款',
         createdAt: (d && d.createdAt) || new Date().toISOString().replace('T', ' ').slice(0, 19)
       });
+      /* V4.68.2：服务端回包只带订单号/状态，客户与商品明细在这里补回去，
+         否则随网址带到浏览器后只剩一个空壳订单。 */
+      if (d) {
+        d.customer = customer; d.phone = phone;
+        if (!d.rows || !d.rows.length) d.rows = rows;
+      }
       showSuccess(d, false);
       if (fb) fb.innerHTML = '✅ 订单已提交成功';
       /* 支付返回后要恢复本页，把最新订单信息写进 pending */
@@ -1839,6 +1958,8 @@
     renderGoods(); refreshBar(); loadGoods();
     /* V4.64.0：上次还有没付完的订单，进页面就先挂出「待支付」浮条 */
     window.renderPayBar();
+    /* V4.68.2：网址里带着订单快照（从微信「在浏览器打开」过来）→ 直接恢复付款页 */
+    setTimeout(restoreFromUrl, 260);
     var ce = function (e) { if (e.keyCode === 13) { window.addCustomGoods(); e.preventDefault(); } };
     if ($('customName')) $('customName').addEventListener('keydown', ce);
     if ($('customQty')) $('customQty').addEventListener('keydown', ce);
