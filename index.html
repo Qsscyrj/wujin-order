@@ -421,6 +421,78 @@
   var useMqtt = params.mqtt === '1' || /^https:\/\//i.test(location.href);
   var MQTT_URL = 'wss://broker.emqx.io:8084/mqtt';
   var mqttClient = null, mqttReady = null, mqttGoods = null, mqttOrders = {}, mqttStatus = {}, mqttPickup = {};
+  /* V4.69.0：商品清单改「头 + 分片」下发。
+     broker 对 >100KB 的 retained 报文会静默丢弃，整包 173KB 的清单根本保留不住，
+     客户第一次打开页面就拿不到商品；拆成 ≤250 条一片后每片约 45KB，都能保留。 */
+  var mqttMeta = null, shardBuf = {};
+
+  function applyGoods(list, meta) {
+    goods = list || [];
+    window._goodsSynced = true;
+    window._goodsPartial = null;
+    if (meta) {
+      merchantPayUrl = normWxLink(meta.payUrl || merchantPayUrl || '');
+      merchantAliPayUrl = String(meta.aliPayUrl || merchantAliPayUrl || '');
+      merchantPayQrUrl = String(meta.payQrUrl || merchantPayQrUrl || '');
+      merchantAliPayQrUrl = String(meta.aliPayQrUrl || merchantAliPayQrUrl || '');
+      if (meta.shopName) { var sn = $('shopName'); if (sn) sn.innerHTML = '🧾 ' + esc(meta.shopName); }
+    }
+    /* ⚠️ extend(a,b) 只吃两个参数，第三个会被丢掉 —— 商品数组必须单独挂上去 */
+    mqttGoods = extend({}, meta || {});
+    mqttGoods.goods = goods;
+    lsSet('wx_goods_' + token, { v: 1, goods: goods, shopName: (meta && meta.shopName) || '',
+      payUrl: merchantPayUrl, aliPayUrl: merchantAliPayUrl,
+      payQrImg: merchantPayQr, aliPayQrImg: merchantAliPayQr,
+      payQrUrl: merchantPayQrUrl, aliPayQrUrl: merchantAliPayQrUrl,
+      at: new Date().getTime() });
+    renderGoods(); refreshBar(); renderPayQr();
+    showError('');
+  }
+  function tryAssembleShards(meta) {
+    if (!meta || !meta.shards) return false;
+    var buf = shardBuf[meta.sig];
+    if (!buf) return false;
+    var i, all = [], complete = true;
+    for (i = 0; i < meta.shards; i++) {
+      if (buf[i] && buf[i].length) all = all.concat(buf[i]);
+      else if (!buf[i]) complete = false;
+    }
+    if (!all.length) return false;
+    if (complete) { applyGoods(all, meta); return true; }
+    /* 还没到齐也先把已到的部分放出去 —— 客户等 20 秒看到一片空白比看到 250 条更慌 */
+    goods = all;
+    window._goodsSynced = true;
+    window._goodsPartial = { got: all.length, total: meta.total };
+    mqttGoods = extend({}, meta || {});
+    mqttGoods.goods = goods;
+    renderGoods(); refreshBar();
+    return false;
+  }
+  function onGoodsMeta(data) {
+    if (!data) return;
+    if (data.v >= 2) {
+      mqttMeta = data;
+      if (!data.shards) { applyGoods([], data); return; }   /* 商品库被清空也要刷新 */
+      tryAssembleShards(data);
+      return;
+    }
+    if (data.goods) applyGoods(data.goods, data);          /* 老格式兼容 */
+  }
+  function onGoodsShard(d) {
+    if (!d || !d.sig || !d.goods) return;
+    var buf = shardBuf[d.sig] || (shardBuf[d.sig] = {});
+    buf[d.i] = d.goods;
+    /* 只留最近两批分片，避免内存越攒越大 */
+    var keys = Object.keys(shardBuf);
+    if (keys.length > 2) { for (var x = 0; x < keys.length - 2; x++) delete shardBuf[keys[x]]; }
+    if (mqttMeta && mqttMeta.sig === d.sig) tryAssembleShards(mqttMeta);
+  }
+  function onPayQr(d) {
+    if (!d) return;
+    merchantPayQr = String(d.payQrImg || '');
+    merchantAliPayQr = String(d.aliPayQrImg || '');
+    try { renderPayQr(); } catch (e) {}
+  }
   function mqttTopic(suffix) { return 'wujin-shop/' + token + '/' + suffix; }
   function mqttConnect() {
     if (!useMqtt || !token) return Promise.reject(new Error('未启用公网通道'));
@@ -446,25 +518,13 @@
         try { data = JSON.parse(text); } catch (e) { return; }
         var tail = topicName.slice(mqttTopic('').length);
         if (tail === 'goods') {
-          mqttGoods = data;
-          /* 实时收到商品快照 → 立刻刷新页面，搜索马上能用 */
-          try {
-            if (data && data.goods && data.goods.length) {
-              goods = data.goods;
-              merchantPayUrl = normWxLink(data.payUrl || merchantPayUrl || '');
-              merchantAliPayUrl = String(data.aliPayUrl || merchantAliPayUrl || '');
-              merchantPayQr = String(data.payQrImg || merchantPayQr || '');
-              merchantAliPayQr = String(data.aliPayQrImg || merchantAliPayQr || '');
-              merchantPayQrUrl = String(data.payQrUrl || merchantPayQrUrl || '');
-              merchantAliPayQrUrl = String(data.aliPayQrUrl || merchantAliPayQrUrl || '');
-              lsSet('wx_goods_' + token, { goods: goods, shopName: data.shopName, payUrl: merchantPayUrl, aliPayUrl: merchantAliPayUrl,
-                payQrImg: merchantPayQr, aliPayQrImg: merchantAliPayQr,
-                payQrUrl: merchantPayQrUrl, aliPayQrUrl: merchantAliPayQrUrl, at: new Date().getTime() });
-              if (data.shopName) $('shopName').innerHTML = '🧾 ' + esc(data.shopName);
-              renderGoods(); refreshBar(); renderPayQr();
-              showError('');
-            }
-          } catch (e) {}
+          try { onGoodsMeta(data); } catch (e) {}
+        }
+        else if (tail.indexOf('goods/') === 0) {
+          try { onGoodsShard(data); } catch (e) {}
+        }
+        else if (tail === 'payqr') {
+          try { onPayQr(data); } catch (e) {}
         }
         else if (tail.indexOf('order/') === 0) mqttOrders[data.id || tail.slice(6)] = data;
         else if (tail.indexOf('pickup/') === 0) {
@@ -811,7 +871,9 @@
       if (cnt) cnt.innerHTML = '未连接';
       return;
     }
-    if (cnt) cnt.innerHTML = goods.length ? ('库内共 ' + goods.length + ' 件商品') : '正在同步…';
+    if (cnt) cnt.innerHTML = goods.length
+      ? ('库内共 ' + goods.length + ' 件商品' + (window._goodsPartial ? '（同步中 ' + window._goodsPartial.got + '/' + window._goodsPartial.total + '）' : ''))
+      : (window._goodsSynced ? '店内暂无可下单商品' : '正在同步…');
     var kw = String($('search').value || '').replace(/^\s+|\s+$/g, '').toLowerCase();
     if (!kw) {
       box.className = 'suggest hidden'; box.innerHTML = '';
@@ -820,8 +882,10 @@
     }
     if (!goods.length) {
       box.className = 'suggest';
-      box.innerHTML = '<div class="s-more">正在同步店内商品…<br>若一直没有商品，请确认店主电脑上的「五金帮手」正在运行，并已生成下单码，然后点上方「🔄 重新加载」。</div>';
-      ensureGoodsSync();
+      box.innerHTML = window._goodsSynced
+        ? '<div class="s-more">店内暂时没有可下单的商品，可直接在下方手动填写品名。<br>也可点「📋 浏览全部商品」再确认一次。</div>'
+        : '<div class="s-more">正在同步店内商品…<br>若一直没有商品，请确认店主电脑上的「五金帮手」正在运行，并已生成下单码，然后点上方「🔄 重新加载」。</div>';
+      if (!window._goodsSynced) ensureGoodsSync();
       return;
     }
     /* 匹配库里全部商品，但最多弹 8 条，绝不默认全量铺开 */
@@ -860,7 +924,9 @@
     if (!allGoodsOpen) { box.className = 'hidden'; box.innerHTML = ''; return; }
     box.className = '';
     if (!goods.length) {
-      box.innerHTML = '<div class="empty">商品清单未同步，请点「🔄 重新加载」</div>';
+      box.innerHTML = window._goodsSynced
+        ? '<div class="empty">店内暂无可下单商品</div>'
+        : '<div class="empty">商品清单未同步，请点「🔄 重新加载」</div>';
       return;
     }
     var kw = String($('search').value || '').replace(/^\s+|\s+$/g, '').toLowerCase();
@@ -2004,7 +2070,11 @@
       renderGoods(); refreshBar(); renderPayQr();
     }
     return api(goodsPath(), {}, 2)['then'](function (d) {
-      goods = d.goods || [];
+      var _dl = d.goods || [];
+      window._goodsSynced = true;
+      /* V4.69.0：实时快照可能已经先到了，别让一个空结果把 1118 条清成 0 条 */
+      if (!_dl.length && goods.length) { flushPending(); return { ok: true, count: goods.length }; }
+      goods = _dl;
       merchantPayUrl = normWxLink(d.payUrl || '');
       merchantAliPayUrl = String(d.aliPayUrl || '');
       merchantPayQr = String(d.payQrImg || '');
