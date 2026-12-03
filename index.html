@@ -34,11 +34,13 @@
   .payQrBox { margin-top:12px; border:1px solid #cfe3f7; border-radius:12px; background:#f7fbff; padding:12px; text-align:left; }
   .payQrBox .qr-hd { font-size:14px; font-weight:600; color:#1a5276; margin-bottom:4px; }
   .payQrBox .qr-guide { font-size:12px; color:#1a5276; line-height:1.7; margin-bottom:10px; }
-  .payQrBox .qr-row { display:flex; flex-wrap:wrap; gap:12px; justify-content:center; }
-  .payQrBox .qr-item { flex:1 1 150px; max-width:280px; background:#fff; border:1px solid var(--line); border-radius:10px; padding:10px; text-align:center; }
+  /* V4.68.1：两张码不再并排 —— 并排时每张只有 130 多像素，微信长按识别基本不认。
+     改成纵向单列、图片 260px，客户长按才稳定出「识别图中二维码」。 */
+  .payQrBox .qr-row { display:flex; flex-direction:column; align-items:center; gap:10px; }
+  .payQrBox .qr-item { width:100%; max-width:300px; background:#fff; border:1px solid var(--line); border-radius:10px; padding:10px; text-align:center; }
   .payQrBox .qr-label { font-size:13px; font-weight:600; color:var(--txt); margin-bottom:6px; }
-  /* V4.65.0：收款码放大到 250px —— 微信长按识别对图片尺寸敏感，太小不给「识别图中二维码」 */
-  .payQrBox .qr-img { width:100%; max-width:250px; height:auto; border-radius:6px; display:block; margin:0 auto; cursor:zoom-in; }
+  /* V4.65.0：收款码放大到 260px —— 微信长按识别对图片尺寸敏感，太小不给「识别图中二维码」 */
+  .payQrBox .qr-img { width:100%; max-width:260px; height:auto; border-radius:6px; display:block; margin:0 auto; cursor:zoom-in; }
   .payQrBox .qr-tip { font-size:11.5px; color:var(--sub); margin-top:6px; line-height:1.6; }
   /* 点二维码看大图：全屏白底大图，长按识别成功率最高 */
   .mask.mask-center { align-items:center; }
@@ -430,7 +432,7 @@
           try {
             if (data && data.goods && data.goods.length) {
               goods = data.goods;
-              merchantPayUrl = String(data.payUrl || merchantPayUrl || '');
+              merchantPayUrl = normWxLink(data.payUrl || merchantPayUrl || '');
               merchantAliPayUrl = String(data.aliPayUrl || merchantAliPayUrl || '');
               merchantPayQr = String(data.payQrImg || merchantPayQr || '');
               merchantAliPayQr = String(data.aliPayQrImg || merchantAliPayQr || '');
@@ -1077,6 +1079,14 @@
     })();
   }
   /* 付款区块：按客户从哪个 App 打开页面给不同引导，不跳转、不显示金额 */
+  /* V4.68.1：微信收款码的原生协议是 wxp://f2f0…。
+     店主那端有时会被输入法/浏览器自动补成 https://f2f0…（f2f0xxxx 里没有点，不是域名），
+     客户点了只会「打不开」。这里收到就纠回 wxp://，老数据也不用重装电脑端。 */
+  function normWxLink(v) {
+    var s = String(v || '').trim();
+    if (/^https?:\/\/f2f0[A-Za-z0-9]+$/i.test(s)) s = s.replace(/^https?:\/\//i, 'wxp://');
+    return s;
+  }
   function paySource() {
     var ua = navigator.userAgent || '';
     if (/MicroMessenger/i.test(ua)) return 'wechat';
@@ -1192,16 +1202,23 @@
     } else {
       guide = '请打开微信或支付宝，用「扫一扫」扫描下方收款码付款；付完点「我已完成支付」。';
     }
-    if (wx) cards += qrCard('微信收款码', wx, src === 'wechat' ? '长按识别付款 · 点图看大图' : '微信扫一扫', merchantPayQrUrl);
+    if (wx) cards += qrCard('微信收款码', wx, src === 'wechat' ? '长按识别付款 · 长按没反应就点图放大再长按' : '微信扫一扫', merchantPayQrUrl);
     if (ali) cards += qrCard('支付宝收款码', ali, src === 'alipay' ? '长按保存后从相册识别 · 点图看大图' : '支付宝扫一扫', merchantAliPayQrUrl);
     /* V4.65.0：微信码下方固定给一个「打开支付宝」入口 —— 客户手机里装着支付宝时
        可以直接跳到支付宝付款，不必切到微信扫；没配支付宝收款链接也能点开支付宝。 */
     /* V4.68.0：展开态也保留两个付款按钮 —— 客户看完码想换一条线点一下就行 */
+    /* V4.68.1：店家链接是 wxp:// 时给一个「点一下就付款」的入口 ——
+       微信里长按图片常常没有「识别图中二维码」，但点这个链接一定能拉起付款页。 */
+    var wxQuick = (wx && /^(wxp|weixin):\/\//i.test(String(merchantPayUrl || '')))
+      ? '<div style="text-align:center;margin-top:8px;">' +
+        '<a class="pay-link" href="' + esc(merchantPayUrl) + '">💬 点这里直接打开微信付款</a>' +
+        '<div class="qr-tip" style="margin-top:6px;">长按图片没有「识别图中二维码」时，直接点上面这个按钮。</div></div>'
+      : '';
     var more = '<div class="pay-app-row" style="margin-top:12px;">' + apps + '</div>' +
       '<div class="qr-tip" id="payAppTip" style="text-align:left;margin-top:6px;">' +
       '两个码任选一个扫；付完回到本页点「我已完成支付」。微信里打不开支付宝时，点右上角「…」→ 在浏览器打开。</div>';
     box.innerHTML = '<div class="qr-hd">💰 请扫码付款</div>' +
-      '<div class="qr-guide">' + esc(guide) + '</div><div class="qr-row">' + cards + '</div>' + more + foldUp;
+      '<div class="qr-guide">' + esc(guide) + '</div><div class="qr-row">' + cards + '</div>' + wxQuick + more + foldUp;
   };
   function showSuccess(d, queued) {
     lastOrder = d || null;
@@ -1482,6 +1499,19 @@
     }
     /* 微信线 */
     if (inWx) {
+      /* V4.68.1：微信收款码的原生协议就是 wxp://f2f0…
+         微信内点它可以直接拉起「向店家付款」页面，**根本不用长按识别**。
+         以前只提示长按图片，客户长按又常常没有「识别图中二维码」，就卡死在这里。 */
+      if (/^(wxp|weixin):\/\//i.test(wxUrl)) {
+        paySay('正在打开微信收款页…');
+        var tw = Date.now();
+        try { location.href = wxUrl; } catch (e) {}
+        setTimeout(function () {
+          if (document.hidden || Date.now() - tw > 2600) return;
+          paySay('没跳过去？<b>长按下面的微信收款码</b>识别付款，或点右上角「…」→「扫一扫」扫店里的码。');
+        }, 1600);
+        return;
+      }
       paySay('已经在微信里：<b>长按下面的微信收款码</b>识别付款；也可以点右上角「…」→「扫一扫」扫店里的码。');
       return;
     }
@@ -1491,7 +1521,8 @@
     }
     var t0 = Date.now();
     paySay('正在唤起微信…');
-    try { location.href = 'weixin://'; } catch (e) {}
+    /* V4.68.1：有 wxp:// 收款链接时直接用它 —— 比 weixin:// 更准，会落到店家的收款页 */
+    try { location.href = (/^(wxp|weixin):\/\//i.test(wxUrl) ? wxUrl : 'weixin://'); } catch (e) {}
     setTimeout(function () {
       if (document.hidden || Date.now() - t0 > 2600) return;
       paySay('没跳过去？请手动打开微信 →「扫一扫」，扫下面的微信收款码；' +
@@ -1756,7 +1787,7 @@
     var cached = lsGet('wx_goods_' + token, null);
     if (cached && cached.goods) {
       goods = cached.goods;
-      merchantPayUrl = String(cached.payUrl || '');
+      merchantPayUrl = normWxLink(cached.payUrl || '');
       merchantAliPayUrl = String(cached.aliPayUrl || '');
       merchantPayQr = String(cached.payQrImg || '');
       merchantAliPayQr = String(cached.aliPayQrImg || '');
@@ -1767,7 +1798,7 @@
     }
     return api(goodsPath(), {}, 2)['then'](function (d) {
       goods = d.goods || [];
-      merchantPayUrl = String(d.payUrl || '');
+      merchantPayUrl = normWxLink(d.payUrl || '');
       merchantAliPayUrl = String(d.aliPayUrl || '');
       merchantPayQr = String(d.payQrImg || '');
       merchantAliPayQr = String(d.aliPayQrImg || '');
