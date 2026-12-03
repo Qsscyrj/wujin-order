@@ -1297,9 +1297,14 @@
   window.renderPayQr = function () {
     var box = $('payQrBox');
     if (!box) return;
+    /* 电脑端只维护「一张」收款码 —— 店主上传过就显示店主这张，
+       没上传过则回落到内置的成品码，客户页永远不空。
+       优先用中继返回的 http(s) 地址（微信长按识别最稳），地址取不到再用内联图。 */
+    var mine = String(merchantPayQrUrl || merchantPayQr || '');
+    var src = mine || PAY_QR_BUILTIN;
     box.innerHTML =
       '<div class="qr-big">' +
-        '<img class="qr-big-img" src="' + PAY_QR_BUILTIN + '" alt="收款码" onclick="zoomQr(this)">' +
+        '<img class="qr-big-img" src="' + esc(src) + '" alt="收款码" onclick="zoomQr(this)">' +
         '<div class="qr-big-tip">长按识别图中二维码</div>' +
       '</div>';
   };
