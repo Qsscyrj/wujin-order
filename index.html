@@ -281,16 +281,11 @@
       <div id="pickupCodeText" style="font-family:monospace;font-size:32px;font-weight:700;letter-spacing:5px;color:#1e8449;"></div>
       <div id="pickupTip" style="font-size:11.5px;color:#7b8794;margin-top:6px;"></div>
     </div>
-    <div id="orderActions" style="display:flex;gap:8px;margin-top:12px;">
-      <button class="btn btn-light" style="flex:1;" type="button" onclick="requestQuote()">💬 向商家询价</button>
-    </div>
     <div id="payQrBox" class="payQrBox"><div class="payHint">请打开微信/支付宝付款</div></div>
     <div style="display:flex;gap:8px;margin-top:8px;">
       <button class="btn btn-light" id="btnPaid" style="flex:1;" type="button" onclick="confirmPaid()">我已完成支付</button>
       <button class="btn btn-light" id="btnUnpaid" style="flex:1;" type="button" onclick="failPay()">未完成支付</button>
     </div>
-    <button class="btn btn-light" id="btnContinue" style="width:100%;margin-top:8px;opacity:.6;" type="button" onclick="continueAfterPay('cart')">继续选购</button>
-    <button class="btn btn-light" id="btnMyOrders" style="width:100%;margin-top:8px;opacity:.6;" type="button" onclick="continueAfterPay('orders')">查看我的订单</button>
   </div>
 </div>
 
@@ -1592,8 +1587,19 @@
           (aliUrl ? ' 也可以<a href="' + esc(aliUrl) + '" style="color:#1566b3;font-weight:700;">直接打开收款页</a>。' : ''));
         return;
       }
+      /* 店主填的是 alipays:// 收款 scheme（收款码识别出来常是这种）→ 原样跳 */
+      if (/^alipays?:\/\//i.test(aliUrl)) {
+        paySay('正在打开支付宝付款页…');
+        var t0a = Date.now();
+        try { location.href = aliUrl; } catch (e) {}
+        setTimeout(function () {
+          if (document.hidden || Date.now() - t0a > 2600) return;
+          paySay('没跳过去？请手动打开支付宝 →「扫一扫」，扫下面的支付宝收款码。');
+        }, 1400);
+        return;
+      }
       if (/^https?:\/\//i.test(aliUrl)) {
-        paySay('正在打开支付宝…');
+        paySay('正在打开支付宝付款页…');
         var t1 = Date.now();
         try { location.href = aliUrl; } catch (e) {}
         setTimeout(function () {
@@ -1602,8 +1608,11 @@
         }, 1400);
         return;
       }
+      /* ⚠️ V4.68.3：没有收款链接时不能再用 appId=20000056 ——
+         那是「收付款 / 付款码」页面，客户看到的是自己的条码，还以为搞错了。
+         改成 10000007（扫一扫），让客户扫屏幕上的支付宝收款码。 */
       var t2 = Date.now();
-      try { location.href = 'alipays://platformapi/startapp?appId=20000056'; } catch (e) {}
+      try { location.href = 'alipays://platformapi/startapp?appId=10000007'; } catch (e) {}
       setTimeout(function () {
         if (document.hidden || Date.now() - t2 > 2600) return;
         paySay('没跳过去？请手动打开支付宝 →「扫一扫」，扫下面的支付宝收款码。');
