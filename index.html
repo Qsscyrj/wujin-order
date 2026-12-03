@@ -58,14 +58,17 @@
     border:1px solid var(--blue); background:#fff; color:var(--blue); font-size:15px; font-weight:700;
     text-decoration:none; line-height:1.2; }
   .payQrBox .pay-link:active { background:#eaf4fd; }
-  /* V4.63.0：一键打开微信 / 支付宝 */
+  /* V4.68.0：微信 / 支付宝两条独立付款线，各自配色，点了就跳对应 App */
   .pay-app-row { display:flex; gap:10px; margin:2px 0 8px; }
-  .pay-app { flex:1 1 0; display:flex; align-items:center; justify-content:center; gap:6px;
-    padding:13px 8px; border-radius:10px; border:1px solid var(--blue); background:#fff;
-    color:var(--blue); font-size:15px; font-weight:700; line-height:1.2; }
-  .pay-app:active { background:#eaf4fd; }
+  .pay-app { flex:1 1 0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
+    padding:12px 8px; border-radius:11px; border:1px solid var(--line); background:#fff;
+    font-size:15px; font-weight:700; line-height:1.2; }
+  .pay-app:active { transform:scale(.98); }
+  .pay-app.wx { border-color:#bfe3c8; background:#f3fbf5; color:#1a7f42; }
+  .pay-app.ali { border-color:#c5ddfa; background:#f3f8ff; color:#1566b3; }
+  .pay-app .pay-app-sub { font-size:11px; font-weight:500; opacity:.72; }
   .pay-app.off { border-color:var(--line); color:var(--sub); background:#f7f8fa; font-weight:600; }
-  .pay-app-ico { font-size:16px; }
+  .pay-app-ico { font-size:19px; line-height:1; }
   .goods { display:flex; align-items:center; gap:10px; padding:11px 0; border-bottom:1px solid var(--line); }
   .goods:last-child { border-bottom:0; }
   .g-info { flex:1; min-width:0; }
@@ -1122,16 +1125,19 @@
                图片来自电脑端「微信下单 → 收款码」上传后下发的快照。
                「打开支付宝」保持原样（支付宝有可选二维码的 startapp 协议）。 */
   function payAppBtn(kind, url) {
-    var u = String(url || '').trim();
+    var src = paySource();
     if (kind === 'wechat') {
-      /* 微信侧不依赖收款链接：只要有收款码图片就能显示；没图时点击给出补传提示 */
-      return '<button class="pay-app" type="button" onclick="openWechatPay()">' +
-        '<span class="pay-app-ico">💬</span>打开微信</button>';
+      /* 已在微信里就不用「唤起」，直接提示长按识别 */
+      var wxSub = src === 'wechat' ? '长按识别 · 扫一扫' : '唤起微信 · 扫一扫';
+      return '<button class="pay-app wx" type="button" onclick="payJump(\'wechat\')">' +
+        '<span class="pay-app-ico">💬</span><span>微信付款</span>' +
+        '<span class="pay-app-sub">' + wxSub + '</span></button>';
     }
-    /* V4.65.0：支付宝按钮**任何时候都可点** —— 没配收款链接也能唤起支付宝，
-       客户可用支付宝「扫一扫」扫页面上的二维码，不再直接变灰不可用。 */
-    return '<button class="pay-app" type="button" onclick="openPayApp(\'alipay\')">' +
-      '<span class="pay-app-ico">💳</span>打开支付宝</button>';
+    /* 微信里点支付宝一定跳不过去，提前在按钮上说明，免得点了才发现 */
+    var aliSub = src === 'wechat' ? '需在浏览器打开' : '跳转支付宝 · 扫码';
+    return '<button class="pay-app ali" type="button" onclick="payJump(\'alipay\')">' +
+      '<span class="pay-app-ico">💳</span><span>支付宝付款</span>' +
+      '<span class="pay-app-sub">' + aliSub + '</span></button>';
   }
   /* V4.67.0：收款码默认收起，付款时才展开
      —— 客户反馈：一进付款页就是一整张大收款码，把「我已完成支付」挤到屏幕外，
@@ -1157,8 +1163,8 @@
       var foldBtn = (wx || ali)
         ? '<button class="qr-fold" type="button" onclick="togglePayQr(true)">▾ 展开收款码（扫码付款）</button>' : '';
       var foldGuide = (wx || ali)
-        ? '点「打开微信」看店家收款码再长按识别；点「打开支付宝」直接付款。要扫店里的码，就展开收款码。'
-        : '点「打开微信」取店家收款码，或点「打开支付宝」直接付款。';
+        ? '微信付款：唤起微信后扫 / 长按店家的码；支付宝付款：直接跳转支付宝。要当场扫店里的码，点「展开收款码」。'
+        : '点「微信付款」取店家收款码，点「支付宝付款」直接跳转支付宝。';
       box.innerHTML = '<div class="qr-hd">💰 订单待付款</div>' +
         '<div class="qr-guide">' + foldGuide + '</div>' +
         '<div class="pay-app-row">' + apps + '</div>' + foldBtn +
@@ -1190,16 +1196,10 @@
     if (ali) cards += qrCard('支付宝收款码', ali, src === 'alipay' ? '长按保存后从相册识别 · 点图看大图' : '支付宝扫一扫', merchantAliPayQrUrl);
     /* V4.65.0：微信码下方固定给一个「打开支付宝」入口 —— 客户手机里装着支付宝时
        可以直接跳到支付宝付款，不必切到微信扫；没配支付宝收款链接也能点开支付宝。 */
-    var more = '';
-    if (wx) {
-      more = '<div class="pay-more">' + payAppBtn('alipay', merchantAliPayUrl) + '</div>' +
-        '<div class="qr-tip" id="payAppTip" style="text-align:left;margin-top:8px;">' +
-        (ali ? '用支付宝付款就点上面的按钮；两个码任选一个扫都行。'
-          : '微信里打不开支付宝时，点右上角「…」→ 在浏览器打开，再点上面的按钮。') + '</div>';
-    } else {
-      /* 只有支付宝码时也给一个提示节点，否则点按钮的提示会跑到顶部错误条 */
-      more = '<div class="qr-tip" id="payAppTip" style="text-align:left;margin-top:8px;">付完回到本页点「我已完成支付」。</div>';
-    }
+    /* V4.68.0：展开态也保留两个付款按钮 —— 客户看完码想换一条线点一下就行 */
+    var more = '<div class="pay-app-row" style="margin-top:12px;">' + apps + '</div>' +
+      '<div class="qr-tip" id="payAppTip" style="text-align:left;margin-top:6px;">' +
+      '两个码任选一个扫；付完回到本页点「我已完成支付」。微信里打不开支付宝时，点右上角「…」→ 在浏览器打开。</div>';
     box.innerHTML = '<div class="qr-hd">💰 请扫码付款</div>' +
       '<div class="qr-guide">' + esc(guide) + '</div><div class="qr-row">' + cards + '</div>' + more + foldUp;
   };
@@ -1409,101 +1409,99 @@
     if (to === 'orders') { window.openMyOrders('successMask'); return; }
     window.closeMask('successMask');
   };
-  /* V4.64.0 「打开微信」：展示店家的微信收款码图片，客户长按识别就能付款。
+  /* V4.68.0：微信 / 支付宝两条独立付款线
      ------------------------------------------------------------
-     · 图片来源：电脑端「微信下单 → 收款码」上传后，随商品快照下发（payQrImg）；
-     · 已有图 → 直接渲染成码卡片，替换掉两个按钮；
-     · 还没有图 → 现场再拉一次快照（店家可能刚上传），仍没有就明确提示去上传；
-     · 微信没有对外的付款协议，靠链接跳转本来就不可靠，这里不做任何 scheme 跳转。
-     「打开支付宝」仍走 openPayApp，行为不变。 */
-  window.openWechatPay = function () {
-    /* V4.67.0：点「打开微信」= 进入付款动作，直接把收款码展开 */
-    if (merchantPayQr) { window.togglePayQr(true); return; }
-    /* ⚠️ 不要用 loadGoods()：它会重渲染商品区，把 #payAppTip 这个节点一起换掉，
-       提示就写进了已经脱离文档的旧节点（实测点了没反应）。这里只拉一次快照。 */
-    function say(m) {
-      var t = $('payAppTip');
-      if (t) t.innerHTML = m; else showError(m);
+     客户要求：只要能「跳转打开微信」和「跳转打开支付宝」，不要绕。
+     全部是 URL scheme / 官方收款链接，**不需要商户号、不需要备案域名**：
+       · 支付宝：填了收款链接（如 https://qr.alipay.com/xxx）→ 直接跳，支付宝自动唤起 App；
+                 没填 → alipays://platformapi/startapp 唤起支付宝「扫一扫」。
+       · 微信：微信没有对外付款协议，只能 weixin:// 唤起微信 App，
+               唤起后请客户用「扫一扫」扫页面上的微信收款码；已在微信内则不跳，直接长按识别。
+       · 微信内点支付宝：微信会拦截 → 给「右上角…→在浏览器打开」指引 + 复制链接兜底。 */
+  function paySay(m) {
+    var t = $('payAppTip');
+    if (t) t.innerHTML = m; else showError(m);
+  }
+  window.copyPayLink = function (kind) {
+    var url = String((kind === 'alipay' ? merchantAliPayUrl : merchantPayUrl) || '').trim();
+    if (!url) { paySay('店家还没填收款链接，请让店家在电脑上补填。'); return; }
+    function done() { paySay('✅ 链接已复制，切到对应 App 打开即可。'); }
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); done(); }
+      catch (e) { paySay('复制失败，请长按下面的链接手动复制：<br>' + esc(url)); }
+      document.body.removeChild(ta);
     }
-    say('⏳ 正在获取店家的微信收款码…');
-    var settled = false;
-    var guard = setTimeout(function () {
-      if (!settled && !merchantPayQr) say('还没拿到收款码。可以稍后再点一次「打开微信」，或让店家在电脑上上传微信收款码。');
-    }, 9000);
-    api(goodsPath(), {}, 2)['then'](function (d) {
-      settled = true; clearTimeout(guard);
-      merchantPayUrl = String(d.payUrl || merchantPayUrl || '');
-      merchantAliPayUrl = String(d.aliPayUrl || merchantAliPayUrl || '');
-      merchantPayQr = String(d.payQrImg || '');
-      if (d.aliPayQrImg) merchantAliPayQr = String(d.aliPayQrImg);
-      if (d.payQrUrl) merchantPayQrUrl = String(d.payQrUrl);
-      if (d.aliPayQrUrl) merchantAliPayQrUrl = String(d.aliPayQrUrl);
-      if (merchantPayQr) {
-        /* 顺手更新缓存，下次打开不用再等这一趟 */
-        var c = lsGet('wx_goods_' + token, null) || {};
-        c.payQrImg = merchantPayQr; c.payUrl = merchantPayUrl; c.aliPayUrl = merchantAliPayUrl;
-        c.payQrUrl = merchantPayQrUrl; c.aliPayQrUrl = merchantAliPayQrUrl;
-        c.at = new Date().getTime();
-        try { lsSet('wx_goods_' + token, c); } catch (e) {}
-        /* V4.67.0：拿到码就展开（客户点「打开微信」就是要付款） */
-        window.togglePayQr(true);
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(done, fallback);
         return;
       }
-      say('店家还没上传微信收款码截图。请让店家在电脑上打开「微信下单」→ 上传微信收款码，然后重新打开本页，就能长按识别付款了。');
-    }, function () {
-      settled = true; clearTimeout(guard);
-      say('网络不稳，没能取到收款码。请稍后重试，或让店家上传收款码截图。');
-    });
+    } catch (e) {}
+    fallback();
   };
-  /* 一键唤起支付 App：微信只能打开微信（无公开付款协议），支付宝可直达扫一扫并带入收款码 */
-  window.openPayApp = function (kind) {
-    var url = String((kind === 'wechat' ? merchantPayUrl : merchantAliPayUrl) || '').trim();
-    /* V4.67.0：点付款按钮就算进入付款动作，先把收款码展开
-       ⚠️ 展开会重建 #payAppTip 节点，所以提示节点必须在这之后再取 */
-    if (!payQrOpen) { window.togglePayQr(true); }
-    var tip = $('payAppTip');
-    function say(m) { if (tip) tip.innerHTML = m; else showError(m); }
+  /* 统一入口：kind = 'wechat' | 'alipay' */
+  window.payJump = function (kind) {
     var src = paySource();
-    /* V4.65.0：支付宝没配收款链接也允许进 App —— 客户可用支付宝「扫一扫」扫屏幕上的码。
-       以前这里直接拦下并提示「店家还没配置」，按钮点了等于没反应。 */
-    if (kind === 'alipay' && !/^https?:\/\//i.test(url)) {
-      if (src === 'wechat') {
-        say('微信里不能直接打开支付宝：请点右上角「…」→ 在浏览器打开，再点「打开支付宝」；或直接用微信扫上面的码。');
+    var inWx = src === 'wechat', inAli = src === 'alipay';
+    var aliUrl = String(merchantAliPayUrl || '').trim();
+    var wxUrl = String(merchantPayUrl || '').trim();
+    /* 先展开收款码：跳走再回来时码已经在屏幕上，直接扫就行 */
+    if (!payQrOpen) window.togglePayQr(true);
+    /* ⚠️ 展开会重建 #payAppTip，提示节点必须在这之后再取 */
+    if (kind === 'alipay') {
+      if (inWx) {
+        paySay('微信里打不开支付宝（微信会拦截）。点右上角「…」→「在浏览器打开」，再点「支付宝付款」就能直接跳到支付宝。' +
+          (aliUrl ? '<br><a href="javascript:;" onclick="copyPayLink(\'alipay\')" style="color:#1566b3;font-weight:700;">复制支付宝收款链接</a>' : ''));
         return;
       }
-      var a1 = Date.now();
-      try { location.href = 'alipays://platformapi/startapp'; } catch (e) {}
+      if (inAli) {
+        paySay('已经在支付宝里了：用「扫一扫」扫下面的支付宝收款码即可付款。' +
+          (aliUrl ? ' 也可以<a href="' + esc(aliUrl) + '" style="color:#1566b3;font-weight:700;">直接打开收款页</a>。' : ''));
+        return;
+      }
+      if (/^https?:\/\//i.test(aliUrl)) {
+        paySay('正在打开支付宝…');
+        var t1 = Date.now();
+        try { location.href = aliUrl; } catch (e) {}
+        setTimeout(function () {
+          if (document.hidden || Date.now() - t1 > 2600) return;
+          paySay('没跳过去？<a href="' + esc(aliUrl) + '" style="color:#1566b3;font-weight:700;">点这里打开支付宝收款页</a>，或手动打开支付宝扫下面的码。');
+        }, 1400);
+        return;
+      }
+      var t2 = Date.now();
+      try { location.href = 'alipays://platformapi/startapp?appId=20000056'; } catch (e) {}
       setTimeout(function () {
-        if (document.hidden || Date.now() - a1 > 2600) return;
-        say('没跳转？请手动打开支付宝，用「扫一扫」扫页面上的收款码付款。');
+        if (document.hidden || Date.now() - t2 > 2600) return;
+        paySay('没跳过去？请手动打开支付宝 →「扫一扫」，扫下面的支付宝收款码。');
       }, 1400);
       return;
     }
-    if (!/^https?:\/\//i.test(url)) {
-      say('店家还没配置' + (kind === 'wechat' ? '微信' : '支付宝') + '收款方式，请让店家在电脑上补填。');
+    /* 微信线 */
+    if (inWx) {
+      paySay('已经在微信里：<b>长按下面的微信收款码</b>识别付款；也可以点右上角「…」→「扫一扫」扫店里的码。');
       return;
     }
-    if (kind === 'wechat') {
-      if (src === 'wechat') { say('现在就在微信里：请用微信「扫一扫」扫店里的收款码，或让店家上传收款码截图后长按识别。'); return; }
-      if (src === 'alipay') { say('支付宝里打不开微信：请点右上角「…」→ 在浏览器打开，或保存收款码后用微信扫。'); return; }
-      var w0 = Date.now();
-      try { location.href = 'weixin://'; } catch (e) {}
-      setTimeout(function () {
-        if (document.hidden || Date.now() - w0 > 2600) return;
-        say('没跳转？<a href="' + esc(url) + '">点这里打开微信收款页</a>，或复制链接到微信打开。');
-      }, 1400);
+    if (inAli) {
+      paySay('支付宝里打不开微信：请保存下面的码，切到微信「扫一扫 → 相册」识别付款。');
       return;
     }
-    if (src === 'alipay') { location.href = url; return; }
-    if (src === 'wechat') { say('微信里不能直接打开支付宝：请点右上角「…」→ 在浏览器打开，再点「打开支付宝」。'); return; }
-    var a0 = Date.now();
-    try { location.href = 'alipays://platformapi/startapp?saId=10000007&qrcode=' + encodeURIComponent(url); } catch (e) {}
+    var t0 = Date.now();
+    paySay('正在唤起微信…');
+    try { location.href = 'weixin://'; } catch (e) {}
     setTimeout(function () {
-      if (document.hidden || Date.now() - a0 > 2600) return;
-      try { location.href = url; } catch (e) {}
-      say('没跳转？<a href="' + esc(url) + '">点这里打开支付宝收款页</a>。');
-    }, 1200);
+      if (document.hidden || Date.now() - t0 > 2600) return;
+      paySay('没跳过去？请手动打开微信 →「扫一扫」，扫下面的微信收款码；' +
+        (wxUrl ? '或<a href="' + esc(wxUrl) + '" style="color:#1a7f42;font-weight:700;">点这里打开微信收款页</a>。'
+               : '长按下面的码也能识别。'));
+    }, 1400);
   };
+  /* 兼容旧调用点 */
+  window.openWechatPay = function () { window.payJump('wechat'); };
+  window.openPayApp = function (kind) { window.payJump(kind === 'alipay' ? 'alipay' : 'wechat'); };
   window.confirmPaid = function () { setPayDeclared(true); sendPayResult('success', '✅ 支付成功', true); };
   window.failPay = function () { setPayDeclared(true); sendPayResult('failed', '未完成支付，请稍后重试'); };
   window.cancelPay = function () { sendPayResult('cancel', '已取消支付，订单保留为待付款'); };
